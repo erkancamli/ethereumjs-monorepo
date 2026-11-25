@@ -120,6 +120,49 @@ describe('[VM/EIP-7928]: block Level Access Lists', () => {
     )
   })
 
+  it('runBlock rejects a header blockAccessListHash that does not match execution', async () => {
+    const vm = await createVM({ common, preinstallSystemContracts: true })
+    await fundSender(vm)
+
+    let sealedBlock: Block | undefined
+    vm.events.once('afterBlock', (event) => {
+      sealedBlock = event.block
+    })
+    await runBlock(vm, {
+      block: createTransferBlock(),
+      generate: true,
+      skipBlockValidation: true,
+    })
+    assert.isDefined(sealedBlock)
+
+    // The sealed block commits the hash of the list execution produces: accepted.
+    const vm2 = await createVM({ common, preinstallSystemContracts: true })
+    await fundSender(vm2)
+    await runBlock(vm2, { block: sealedBlock!, skipBlockValidation: true })
+
+    // Same block, every other header field untouched, with a different non-zero hash.
+    const wrongHash = hexToBytes(`0x${'11'.repeat(32)}`)
+    const tamperedBlock = createBlock(
+      {
+        header: { ...sealedBlock!.header.toJSON(), blockAccessListHash: bytesToHex(wrongHash) },
+        transactions: sealedBlock!.transactions,
+      },
+      { common, skipConsensusFormatValidation: true },
+    )
+    assert.isTrue(equalsBytes(tamperedBlock.header.stateRoot, sealedBlock!.header.stateRoot))
+    assert.isTrue(equalsBytes(tamperedBlock.header.blockAccessListHash!, wrongHash))
+
+    const vm3 = await createVM({ common, preinstallSystemContracts: true })
+    await fundSender(vm3)
+    let errorMessage = ''
+    try {
+      await runBlock(vm3, { block: tamperedBlock, skipBlockValidation: true })
+    } catch (e: any) {
+      errorMessage = e.message
+    }
+    assert.include(errorMessage, 'invalid block access list hash')
+  })
+
   it('CREATE OOG on new-account state gas still records the created address in BAL', async () => {
     const vm = await createVM({ common, preinstallSystemContracts: true })
     await fundSender(vm)
